@@ -184,9 +184,9 @@ export default function App() {
             </div>
           </CardHeader>
           <CardContent>
-            <Button size="lg" className="w-full" onClick={() => scene().toggleFocus()} title="F or double-click the slice">
-              {focused ? <Minimize2 /> : <Maximize2 />}
-              {focused ? 'Exit full view' : 'Fill screen with slice'}
+            <input ref={fileRef} type="file" accept="video/*" className="hidden" onChange={onFile} />
+            <Button variant="outline" size="lg" className="w-full" onClick={() => fileRef.current?.click()}>
+              <Upload /> Load another video
             </Button>
           </CardContent>
         </Card>
@@ -247,12 +247,6 @@ export default function App() {
           </Field>
         </Section>
 
-        <Section title="Source">
-          <input ref={fileRef} type="file" accept="video/*" className="hidden" onChange={onFile} />
-          <Button variant="outline" className="w-full" onClick={() => fileRef.current?.click()}>
-            <Upload /> Load another video
-          </Button>
-        </Section>
       </aside>
     </div>
   );
