@@ -12,7 +12,6 @@ const FOCUS_FOV = 30;
 const OVERVIEW_FOV = 35;
 const ACCENT = 0x4ade80;
 const BG = 0x0a0a0a;    // matches shadcn dark --background
-export const POS_LIMIT = 0.99;
 
 const vert = /* glsl */ `
   varying vec3 vWorld;
@@ -29,7 +28,7 @@ const frag = /* glsl */ `
   uniform bool uMirror; // outside the volume: mirror back in (otherwise clamp to the edge)
   varying vec3 vWorld;
   void main() {
-    vec3 p = vWorld / uSize + 0.5;
+    vec3 p = vec3(vWorld.xy / uSize.xy + 0.5, 0.5 - vWorld.z / uSize.z); // time runs away from the viewer: first frame in front
     vec3 uvw = uMirror ? 1.0 - abs(mod(p, 2.0) - 1.0) : clamp(p, 0.0, 1.0);
     gl_FragColor = vec4(texture(uVol, uvw).rgb, uOpacity);
   }`;
@@ -134,6 +133,7 @@ export function createScene(canvas, stage, handlers = {}) {
   }
 
   // ───── slice geometry ─────
+  // pos: 0..1 along the normal. 0 = the side the camera looks from (first frame for the default plane), 1 = the far side
   const state = { az: 0, el: 0, pos: 0 };
   const normal = new THREE.Vector3(0, 0, 1);
   const basisU = new THREE.Vector3(1, 0, 0);
@@ -188,17 +188,18 @@ export function createScene(canvas, stage, handlers = {}) {
     const hv = [size.x / 2, size.y / 2, size.z / 2];
     const nv = [normal.x, normal.y, normal.z];
     const reach = Math.abs(nv[0]) * hv[0] + Math.abs(nv[1]) * hv[1] + Math.abs(nv[2]) * hv[2];
-    const d = state.pos * reach;
+    const d = (1 - 2 * state.pos) * reach;
 
     const pts = intersect(hv, nv, d);
 
-    hasSlice = pts.length >= 3;
+    // with a stabilized crop/fill the picture comes from the middle cut, so it can be shown even where the plane only touches a corner
+    hasSlice = pts.length >= 3 || (locked && shape !== 'original');
     sliceMesh.visible = outline.visible = hasSlice;
     h('onSlice', { ...state, normal: [normal.x, normal.y, normal.z] });
     if (!hasSlice) return;
 
     const origin = normal.clone().multiplyScalar(d);
-    const poly = toPlane(pts);
+    const poly = pts.length >= 3 ? toPlane(pts) : [];
     // stabilized: the frame is decided by the middle cut, so it stays put while the position moves
     const framing = locked ? toPlane(intersect(hv, nv, 0)) : poly;
 
@@ -382,10 +383,10 @@ export function createScene(canvas, stage, handlers = {}) {
     const dt = Math.min(clock.getDelta(), 0.25);
 
     if (play.on) {
-      state.pos += play.dir * dt * play.speed * 0.25; // 1× ≈ 8 s per full pass
-      if (state.pos > POS_LIMIT) {
-        if (play.mode === 'pingpong') { state.pos = POS_LIMIT; play.dir = -1; } else state.pos = -POS_LIMIT;
-      } else if (state.pos < -POS_LIMIT) { state.pos = -POS_LIMIT; play.dir = 1; }
+      state.pos += play.dir * dt * play.speed * 0.125; // 1× ≈ 8 s from first to last frame
+      if (state.pos > 1) {
+        if (play.mode === 'pingpong') { state.pos = 1; play.dir = -1; } else state.pos = 0;
+      } else if (state.pos < 0) { state.pos = 0; play.dir = 1; }
       updateSlice();
     }
 

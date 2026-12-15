@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2, Pause, Play, RotateCcw, Upload } from 'lucide-react';
-import { createScene, POS_LIMIT } from '@/scene';
+import { createScene } from '@/scene';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
 import { Input } from '@/components/ui/input';
@@ -201,8 +201,8 @@ export default function App() {
             <Slider id="el" min={-90} max={90} step={0.5} value={[slice.el]} onValueChange={(v) => scene().setSlice({ el: first(v) })} />
           </Field>
           <Field label="Position" htmlFor="pos" right={
-            <NumField value={slice.pos} min={-POS_LIMIT} max={POS_LIMIT} step={0.001} decimals={3} onCommit={(v) => scene().setSlice({ pos: v })} />}>
-            <Slider id="pos" min={-POS_LIMIT} max={POS_LIMIT} step={0.001} value={[slice.pos]} onValueChange={(v) => scene().setSlice({ pos: first(v) })} />
+            <NumField value={slice.pos * 100} min={0} max={100} step={0.1} decimals={1} suffix="%" onCommit={(v) => scene().setSlice({ pos: v / 100 })} />}>
+            <Slider id="pos" min={0} max={100} step={0.1} value={[slice.pos * 100]} onValueChange={(v) => scene().setSlice({ pos: first(v) / 100 })} />
           </Field>
         </Section>
 
