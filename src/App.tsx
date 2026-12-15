@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -12,17 +13,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 type SliceState = { az: number; el: number; pos: number; normal: [number, number, number] };
 type SceneApi = ReturnType<typeof createScene>;
 
-const PRESETS = [
-  { label: 'Frame', hint: 'XY', az: 0, el: 0 },
-  { label: 'Side', hint: 'YT', az: 90, el: 0 },
-  { label: 'Top', hint: 'XT', az: 0, el: 90 },
-  { label: 'Diagonal', hint: '', az: 35, el: 25 },
-];
 const MODES = [
   { value: 'loop', label: 'Loop' },
   { value: 'pingpong', label: 'Ping-pong' },
 ];
 
+const SHAPES = [
+  { value: 'original', label: 'Original' },
+  { value: 'crop', label: 'Crop' },
+  { value: 'fill', label: 'Fill' },
+];
 const first = (v: number | readonly number[]) => (Array.isArray(v) ? v[0] : (v as number));
 
 /** Number input that lets you type freely and commits (clamped) on every valid keystroke. */
@@ -89,6 +89,8 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
   const [mode, setMode] = useState('loop');
   const [speed, setSpeed] = useState(1);
+  const [shape, setShape] = useState('crop');
+  const [locked, setLocked] = useState(true);
   const [stackOpacity, setStackOpacity] = useState(0.18);
   const [stackCount, setStackCount] = useState(26);
   const [loading, setLoading] = useState(true);
@@ -204,13 +206,18 @@ export default function App() {
           </Field>
         </Section>
 
-        <Section title="Presets">
-          <div className="grid grid-cols-2 gap-2.5">
-            {PRESETS.map((p) => (
-              <Button key={p.label} variant="outline" onClick={() => scene().setSlice({ az: p.az, el: p.el, pos: 0 })}>
-                {p.label}{p.hint && <span className="text-muted-foreground">{p.hint}</span>}
+        <Section title="Frame shape · 16:9">
+          <div className="grid grid-cols-3 gap-2.5">
+            {SHAPES.map((s) => (
+              <Button key={s.value} variant={shape === s.value ? 'default' : 'outline'} aria-pressed={shape === s.value}
+                onClick={() => { setShape(s.value); scene().setShape(s.value); }}>
+                {s.label}
               </Button>
             ))}
+          </div>
+          <div className="flex min-h-9 items-center justify-between">
+            <Label htmlFor="lock" className="text-sm font-medium">Stabilize</Label>
+            <Switch id="lock" checked={locked} onCheckedChange={(v) => { setLocked(v); scene().setLocked(v); }} />
           </div>
         </Section>
 

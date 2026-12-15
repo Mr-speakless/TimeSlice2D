@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { boundingRect, enclosingRect, inscribedRect } from './fit.js';
 
 // ───────────────────────── config ─────────────────────────
 const VOL_W = 480;      // voxel resolution of the sampled volume (height follows aspect)
 const VOL_D = 120;      // number of sampled frames (time resolution)
 const BOX_X = 3.2;      // world width of the volume; height follows aspect
 const BOX_T = 2.2;      // world depth of the time axis
+const FRAME_ASPECT = 16 / 9; // shape of the rectangle in Crop and Fill
 const FOCUS_FOV = 30;
 const OVERVIEW_FOV = 35;
 const ACCENT = 0x4ade80;
@@ -24,9 +26,11 @@ const frag = /* glsl */ `
   uniform sampler3D uVol;
   uniform vec3 uSize;
   uniform float uOpacity;
+  uniform bool uMirror; // outside the volume: mirror back in (otherwise clamp to the edge)
   varying vec3 vWorld;
   void main() {
-    vec3 uvw = clamp(vWorld / uSize + 0.5, 0.0, 1.0);
+    vec3 p = vWorld / uSize + 0.5;
+    vec3 uvw = uMirror ? 1.0 - abs(mod(p, 2.0) - 1.0) : clamp(p, 0.0, 1.0);
     gl_FragColor = vec4(texture(uVol, uvw).rgb, uOpacity);
   }`;
 
@@ -57,13 +61,13 @@ export function createScene(canvas, stage, handlers = {}) {
   const sizeUniform = { value: size };
   const sliceMat = new THREE.ShaderMaterial({
     vertexShader: vert, fragmentShader: frag, side: THREE.DoubleSide,
-    uniforms: { uVol: volumeUniform, uSize: sizeUniform, uOpacity: { value: 1 } },
+    uniforms: { uVol: volumeUniform, uSize: sizeUniform, uOpacity: { value: 1 }, uMirror: { value: true } },
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
   const stackMat = new THREE.ShaderMaterial({
     vertexShader: vert, fragmentShader: frag, side: THREE.DoubleSide,
     transparent: true, depthWrite: false,
-    uniforms: { uVol: volumeUniform, uSize: sizeUniform, uOpacity: { value: 0.18 } },
+    uniforms: { uVol: volumeUniform, uSize: sizeUniform, uOpacity: { value: 0.18 }, uMirror: { value: false } },
   });
   const stackEdgeMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2, depthWrite: false });
   const boxMat = new THREE.LineBasicMaterial({ color: 0x8a8a94, transparent: true, opacity: 0.55 });
@@ -136,6 +140,9 @@ export function createScene(canvas, stage, handlers = {}) {
   const basisV = new THREE.Vector3(0, 1, 0);
   const focusInfo = { center: new THREE.Vector3(), w: 1, h: 1 };
   let hasSlice = false;
+  // 'original' = raw plane ∩ box · 'crop' = largest 16:9 inside it · 'fill' = smallest 16:9 around it
+  let shape = 'crop';
+  let locked = true;       // stabilize the frame while the position moves
 
   function computeBasis(n) {
     const up = Math.abs(n.y) > 0.97 ? new THREE.Vector3(0, 0, -Math.sign(n.y)) : new THREE.Vector3(0, 1, 0);
@@ -144,17 +151,8 @@ export function createScene(canvas, stage, handlers = {}) {
     basisU.copy(u); basisV.copy(v);
   }
 
-  function updateSlice() {
-    const az = THREE.MathUtils.degToRad(state.az);
-    const el = THREE.MathUtils.degToRad(state.el);
-    normal.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize();
-    computeBasis(normal);
-
-    const hv = [size.x / 2, size.y / 2, size.z / 2];
-    const nv = [normal.x, normal.y, normal.z];
-    const reach = Math.abs(nv[0]) * hv[0] + Math.abs(nv[1]) * hv[1] + Math.abs(nv[2]) * hv[2];
-    const d = state.pos * reach;
-
+  /** Corner points of the plane (n·x = d) cut through the box with half-sizes hv. */
+  function intersect(hv, nv, d) {
     const pts = [];
     for (let a = 0; a < 3; a++) {
       if (Math.abs(nv[a]) < 1e-6) continue;
@@ -169,6 +167,30 @@ export function createScene(canvas, stage, handlers = {}) {
         }
       }
     }
+    return pts;
+  }
+
+  /** 3D points → the plane's own 2D coordinates (u = right, v = up), sorted counter-clockwise. */
+  function toPlane(pts) {
+    // u and v are perpendicular to the normal, so the same numbers are valid at every position
+    const poly = pts.map((p) => ({ u: p.dot(basisU), v: p.dot(basisV) }));
+    const { u0, u1, v0, v1 } = boundingRect(poly);
+    const mu = (u0 + u1) / 2, mv = (v0 + v1) / 2;
+    return poly.sort((p, q) => Math.atan2(p.v - mv, p.u - mu) - Math.atan2(q.v - mv, q.u - mu));
+  }
+
+  function updateSlice() {
+    const az = THREE.MathUtils.degToRad(state.az);
+    const el = THREE.MathUtils.degToRad(state.el);
+    normal.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).normalize();
+    computeBasis(normal);
+
+    const hv = [size.x / 2, size.y / 2, size.z / 2];
+    const nv = [normal.x, normal.y, normal.z];
+    const reach = Math.abs(nv[0]) * hv[0] + Math.abs(nv[1]) * hv[1] + Math.abs(nv[2]) * hv[2];
+    const d = state.pos * reach;
+
+    const pts = intersect(hv, nv, d);
 
     hasSlice = pts.length >= 3;
     sliceMesh.visible = outline.visible = hasSlice;
@@ -176,44 +198,62 @@ export function createScene(canvas, stage, handlers = {}) {
     if (!hasSlice) return;
 
     const origin = normal.clone().multiplyScalar(d);
-    let umin = Infinity, umax = -Infinity, vmin = Infinity, vmax = -Infinity;
-    for (const p of pts) {
-      const r = p.clone().sub(origin);
-      p.userData = { u: r.dot(basisU), v: r.dot(basisV) };
-      umin = Math.min(umin, p.userData.u); umax = Math.max(umax, p.userData.u);
-      vmin = Math.min(vmin, p.userData.v); vmax = Math.max(vmax, p.userData.v);
+    const poly = toPlane(pts);
+    // stabilized: the frame is decided by the middle cut, so it stays put while the position moves
+    const framing = locked ? toPlane(intersect(hv, nv, 0)) : poly;
+
+    let outlinePoly = poly;
+    if (shape !== 'original') {
+      const { u0, u1, v0, v1 } = (shape === 'crop' ? inscribedRect : enclosingRect)(framing, FRAME_ASPECT);
+      outlinePoly = [{ u: u0, v: v0 }, { u: u1, v: v0 }, { u: u1, v: v1 }, { u: u0, v: v1 }];
     }
-    const cu = (umin + umax) / 2, cv = (vmin + vmax) / 2;
-    pts.sort((p, q) => Math.atan2(p.userData.v - cv, p.userData.u - cu) - Math.atan2(q.userData.v - cv, q.userData.u - cu));
+    const to3D = (u, v) => origin.clone().addScaledVector(basisU, u).addScaledVector(basisV, v);
+    const verts = outlinePoly.map((p) => to3D(p.u, p.v));
+    // what the full view fits to. For the raw shape, stabilized means: the whole box seen from this angle.
+    const view = shape === 'original' && locked
+      ? [-1, 1].flatMap((x) => [-1, 1].flatMap((y) => [-1, 1].map((z) => {
+          const c = new THREE.Vector3(x * hv[0], y * hv[1], z * hv[2]);
+          return { u: c.dot(basisU), v: c.dot(basisV) };
+        })))
+      : outlinePoly;
+    const { u0: umin, u1: umax, v0: vmin, v1: vmax } = boundingRect(view);
 
     const pos = sliceGeo.attributes.position;
-    const center = origin.clone().addScaledVector(basisU, cu).addScaledVector(basisV, cv);
-    pos.setXYZ(0, center.x, center.y, center.z);
-    pts.forEach((p, i) => pos.setXYZ(i + 1, p.x, p.y, p.z));
+    const fan = boundingRect(outlinePoly);
+    const fanCenter = to3D((fan.u0 + fan.u1) / 2, (fan.v0 + fan.v1) / 2);
+    pos.setXYZ(0, fanCenter.x, fanCenter.y, fanCenter.z);
+    verts.forEach((p, i) => pos.setXYZ(i + 1, p.x, p.y, p.z));
     pos.needsUpdate = true;
 
     const idx = sliceGeo.index;
-    for (let i = 0; i < pts.length; i++) {
+    for (let i = 0; i < verts.length; i++) {
       idx.array[i * 3] = 0;
       idx.array[i * 3 + 1] = i + 1;
-      idx.array[i * 3 + 2] = ((i + 1) % pts.length) + 1;
+      idx.array[i * 3 + 2] = ((i + 1) % verts.length) + 1;
     }
-    sliceGeo.setDrawRange(0, pts.length * 3);
+    sliceGeo.setDrawRange(0, verts.length * 3);
     idx.needsUpdate = true;
     sliceGeo.computeBoundingSphere();
 
     const op = outlineGeo.attributes.position;
-    pts.forEach((p, i) => op.setXYZ(i, p.x, p.y, p.z));
+    verts.forEach((p, i) => op.setXYZ(i, p.x, p.y, p.z));
     op.needsUpdate = true;
-    outlineGeo.setDrawRange(0, pts.length);
+    outlineGeo.setDrawRange(0, verts.length);
 
-    focusInfo.center.copy(center);
+    focusInfo.center.copy(to3D((umin + umax) / 2, (vmin + vmax) / 2));
     focusInfo.w = umax - umin;
     focusInfo.h = vmax - vmin;
   }
 
+  function applyOutside() {
+    // a stabilized crop can reach past the volume near its ends, so it needs filling too
+    const needsFill = shape === 'fill' || (shape === 'crop' && locked);
+    sliceMat.uniforms.uMirror.value = needsFill;
+  }
+
   // ───── focus mode ─────
   let focused = false;
+  let focusTime = 0; // seconds since entering full view
   let transitioning = false;
   let stackFade = 1;
   const saved = { pos: new THREE.Vector3(), target: new THREE.Vector3() };
@@ -225,6 +265,7 @@ export function createScene(canvas, stage, handlers = {}) {
     if (on === focused || (on && !hasSlice)) return;
     focused = on;
     transitioning = true;
+    focusTime = 0;
     if (on) {
       saved.pos.copy(camera.position);
       saved.target.copy(controls.target);
@@ -359,7 +400,9 @@ export function createScene(canvas, stage, handlers = {}) {
     if (focused || transitioning) {
       if (focused && hasSlice) computeFocusGoal();
       else if (!focused) computeExitGoal();
-      const k = 1 - Math.exp(-dt * 9);
+      // ease only while flying in or out; afterwards follow exactly, so the picture cannot lag and wobble
+      focusTime += dt;
+      const k = focused && focusTime > 0.7 ? 1 : 1 - Math.exp(-dt * 9);
       camera.position.lerp(goalPos, k);
       camera.quaternion.slerp(goalQuat, k);
       if (!focused && camera.position.distanceTo(goalPos) < 0.01 && camera.quaternion.angleTo(goalQuat) < 0.005) {
@@ -388,6 +431,8 @@ export function createScene(canvas, stage, handlers = {}) {
       state.az = 0; state.el = 0; state.pos = 0;
       updateSlice();
     },
+    setLocked(v) { locked = v; applyOutside(); updateSlice(); },
+    setShape(s) { shape = s; applyOutside(); updateSlice(); },
     setStackOpacity(v) { stackOpacity = v; },
     setStackCount(n) { stackN = n; rebuildVolumeObjects(); },
     setFocus,
